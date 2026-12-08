@@ -224,6 +224,12 @@ threadLoop:
 			if !ts.After(prevMsg) || gc.isReactionEcho(ctx, msg) {
 				continue
 			}
+			if handled, err := gc.queueIncomingReaction(ctx, portalKey, thread, msg); err != nil {
+				errs = append(errs, fmt.Errorf("failed to handle reaction %s in chat %s: %w", msg.ID, thread.ID, err))
+				continue threadLoop
+			} else if handled {
+				continue
+			}
 			result := gc.Main.Bridge.QueueRemoteEvent(gc.UserLogin, &simplevent.Message[*gvproto.Message]{
 				EventMeta: simplevent.EventMeta{
 					Type: bridgev2.RemoteEventMessage,
