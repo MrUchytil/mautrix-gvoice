@@ -31,3 +31,31 @@ func TestNormalizeGVReactionText(t *testing.T) {
 		})
 	}
 }
+
+func TestParseGVReaction(t *testing.T) {
+	tests := []struct {
+		in      string
+		emoji   string
+		target  string
+		removed bool
+		ok      bool
+	}{
+		{" ​❤​ to “ Hello there ” ", "❤️", "Hello there", false, true},
+		{"Removed ❤ from “Hello there”", "❤️", "Hello there", true, true},
+		{"Removed a heart from “Hello there”", "❤️", "Hello there", true, true},
+		{"🙏 “Hello there”", "🙏", "Hello there", false, true},
+		{"Loved “Hello there”", "❤️", "Hello there", false, true},
+		{"Reacted 🥳 to “Hello there”", "🥳", "Hello there", false, true},
+		{"Loved this update!", "", "", false, false},
+		{"❤ to you", "", "", false, false},
+	}
+	for _, tt := range tests {
+		got, ok := parseGVReaction(tt.in)
+		if ok != tt.ok || (ok && (got.Emoji != tt.emoji || got.Target != tt.target || got.Removed != tt.removed)) {
+			t.Errorf("parseGVReaction(%q) = %+v, %v", tt.in, got, ok)
+		}
+	}
+	if !matchesGVQuote("Hello th…", "Hello there, friend") || matchesGVQuote("Bye", "Hello") {
+		t.Error("matchesGVQuote wrong")
+	}
+}
