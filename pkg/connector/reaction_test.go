@@ -48,12 +48,19 @@ func TestParseGVReaction(t *testing.T) {
 		{"Reacted 🥳 to “Hello there”", "🥳", "Hello there", false, true},
 		{"Loved this update!", "", "", false, false},
 		{"❤ to you", "", "", false, false},
+		{"Loved an image", "❤️", "", false, true},
+		{"Liked a video", "👍", "", false, true},
+		{"Removed a like from an image", "👍", "", true, true},
+		{"Loved an apple", "", "", false, false},
 	}
 	for _, tt := range tests {
 		got, ok := parseGVReaction(tt.in)
 		if ok != tt.ok || (ok && (got.Emoji != tt.emoji || got.Target != tt.target || got.Removed != tt.removed)) {
 			t.Errorf("parseGVReaction(%q) = %+v, %v", tt.in, got, ok)
 		}
+	}
+	if got, _ := parseGVReaction("Loved an image"); got == nil || !got.Media {
+		t.Error("media reaction not flagged")
 	}
 	if !matchesGVQuote("Hello th…", "Hello there, friend") || matchesGVQuote("Bye", "Hello") {
 		t.Error("matchesGVQuote wrong")

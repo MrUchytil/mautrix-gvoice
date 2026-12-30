@@ -26,6 +26,18 @@ type gvIncomingReaction struct {
 	Emoji   string
 	Target  string
 	Removed bool
+	// Media is set for reactions to a photo, video or other attachment ("Loved an image"), which carry no quote.
+	Media bool
+}
+
+var gvMediaNouns = map[string]bool{
+	"an image": true, "a photo": true, "a picture": true, "a video": true, "a gif": true, "a sticker": true,
+	"an attachment": true, "a file": true, "an audio message": true, "a voice message": true, "a voicemail": true,
+	"a contact": true, "a location": true,
+}
+
+func isGVMediaNoun(text string) bool {
+	return gvMediaNouns[strings.ToLower(strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(text), ".")))]
 }
 
 var gvRemovedNames = map[string]string{
@@ -70,14 +82,15 @@ func parseGVReaction(raw string) (*gvIncomingReaction, bool) {
 	if rest, ok := strings.CutPrefix(text, "Removed "); ok {
 		if sep := strings.Index(rest, " from "); sep > 0 {
 			target, quoted := unquoteGVReaction(rest[sep+len(" from "):])
-			if !quoted {
+			media := !quoted && isGVMediaNoun(rest[sep+len(" from "):])
+			if !quoted && !media {
 				return nil, false
 			}
 			name := rest[:sep]
 			if emoji, ok := gvRemovedNames[name]; ok {
-				return &gvIncomingReaction{Emoji: emoji, Target: target, Removed: true}, true
+				return &gvIncomingReaction{Emoji: emoji, Target: target, Removed: true, Media: media}, true
 			} else if isEmojiSequence(name) {
-				return &gvIncomingReaction{Emoji: gvTidyEmoji(name), Target: target, Removed: true}, true
+				return &gvIncomingReaction{Emoji: gvTidyEmoji(name), Target: target, Removed: true, Media: media}, true
 			}
 		}
 		return nil, false
@@ -86,6 +99,8 @@ func parseGVReaction(raw string) (*gvIncomingReaction, bool) {
 		if rest, ok := strings.CutPrefix(text, reaction.text+" "); ok {
 			if target, quoted := unquoteGVReaction(rest); quoted {
 				return &gvIncomingReaction{Emoji: reaction.emoji, Target: target}, true
+			} else if isGVMediaNoun(rest) {
+				return &gvIncomingReaction{Emoji: reaction.emoji, Media: true}, true
 			}
 		}
 	}
@@ -149,6 +164,21 @@ func findGVReactionTarget(messages []*gvproto.Message, reaction *gvproto.Message
 	return nil
 }
 
+// findGVMediaReactionTarget finds the newest earlier message with an attachment. Reactions to media name no
+// text, so the latest attachment is the best guess.
+func findGVMediaReactionTarget(messages []*gvproto.Message, reaction *gvproto.Message) *gvproto.Message {
+	var best *gvproto.Message
+	for _, candidate := range messages {
+		if candidate.ID == reaction.ID || candidate.Timestamp > reaction.Timestamp || len(candidate.GetMMS().GetAttachments()) == 0 {
+			continue
+		}
+		if best == nil || candidate.Timestamp > best.Timestamp {
+			best = candidate
+		}
+	}
+	return best
+}
+
 // queueIncomingReaction turns a reaction text into a Matrix reaction. It returns false if the message isn't one,
 // or if what it reacts to isn't in the thread or isn't bridged, so that it is bridged as a text instead.
 func (gc *GVClient) queueIncomingReaction(ctx context.Context, portalKey networkid.PortalKey, thread *gvproto.Thread, msg *gvproto.Message) (handled bool, err error) {
@@ -156,7 +186,12 @@ func (gc *GVClient) queueIncomingReaction(ctx context.Context, portalKey network
 	if !ok {
 		return false, nil
 	}
-	target := findGVReactionTarget(thread.Messages, msg, parsed.Target)
+	var target *gvproto.Message
+	if parsed.Media {
+		target = findGVMediaReactionTarget(thread.Messages, msg)
+	} else {
+		target = findGVReactionTarget(thread.Messages, msg, parsed.Target)
+	}
 	if target == nil || !gc.isMessageBridged(ctx, target) {
 		return false, nil
 	}
