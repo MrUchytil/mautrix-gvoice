@@ -10,6 +10,7 @@ package connector
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"maunium.net/go/mautrix/bridgev2"
@@ -26,6 +27,32 @@ type gvIncomingReaction struct {
 	Emoji   string
 	Target  string
 	Removed bool
+	// Media is set for reactions to a photo, video or other attachment ("Loved an image"), which carry no quote.
+	Media bool
+	// MediaKind narrows Media to "image", "video" or "audio"; empty means any attachment.
+	MediaKind string
+}
+
+func gvMediaKind(text string) string {
+	switch strings.ToLower(strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(text), "."))) {
+	case "an image", "a photo", "a picture", "a gif", "a sticker":
+		return "image"
+	case "a video":
+		return "video"
+	case "an audio message", "a voice message", "a voicemail":
+		return "audio"
+	}
+	return ""
+}
+
+var gvMediaNouns = map[string]bool{
+	"an image": true, "a photo": true, "a picture": true, "a video": true, "a gif": true, "a sticker": true,
+	"an attachment": true, "a file": true, "an audio message": true, "a voice message": true, "a voicemail": true,
+	"a contact": true, "a location": true,
+}
+
+func isGVMediaNoun(text string) bool {
+	return gvMediaNouns[strings.ToLower(strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(text), ".")))]
 }
 
 var gvRemovedNames = map[string]string{
@@ -70,14 +97,15 @@ func parseGVReaction(raw string) (*gvIncomingReaction, bool) {
 	if rest, ok := strings.CutPrefix(text, "Removed "); ok {
 		if sep := strings.Index(rest, " from "); sep > 0 {
 			target, quoted := unquoteGVReaction(rest[sep+len(" from "):])
-			if !quoted {
+			media := !quoted && isGVMediaNoun(rest[sep+len(" from "):])
+			if !quoted && !media {
 				return nil, false
 			}
 			name := rest[:sep]
 			if emoji, ok := gvRemovedNames[name]; ok {
-				return &gvIncomingReaction{Emoji: emoji, Target: target, Removed: true}, true
+				return &gvIncomingReaction{Emoji: emoji, Target: target, Removed: true, Media: media, MediaKind: gvMediaKind(rest[sep+len(" from "):])}, true
 			} else if isEmojiSequence(name) {
-				return &gvIncomingReaction{Emoji: gvTidyEmoji(name), Target: target, Removed: true}, true
+				return &gvIncomingReaction{Emoji: gvTidyEmoji(name), Target: target, Removed: true, Media: media, MediaKind: gvMediaKind(rest[sep+len(" from "):])}, true
 			}
 		}
 		return nil, false
@@ -86,6 +114,8 @@ func parseGVReaction(raw string) (*gvIncomingReaction, bool) {
 		if rest, ok := strings.CutPrefix(text, reaction.text+" "); ok {
 			if target, quoted := unquoteGVReaction(rest); quoted {
 				return &gvIncomingReaction{Emoji: reaction.emoji, Target: target}, true
+			} else if isGVMediaNoun(rest) {
+				return &gvIncomingReaction{Emoji: reaction.emoji, Media: true, MediaKind: gvMediaKind(rest)}, true
 			}
 		}
 	}
@@ -149,6 +179,47 @@ func findGVReactionTarget(messages []*gvproto.Message, reaction *gvproto.Message
 	return nil
 }
 
+// gvAttachmentMatchesKind reports whether the attachment is of the kind the reaction text named.
+func gvAttachmentMatchesKind(att *gvproto.Attachment, kind string) bool {
+	if kind == "" {
+		return true
+	}
+	prefix, _, _ := strings.Cut(att.GetMimeType(), "/")
+	switch kind {
+	case "image":
+		return att.GetMediaType() == gvproto.Attachment_PHOTO || prefix == "image"
+	case "video":
+		return att.GetMediaType() == gvproto.Attachment_VIDEO || prefix == "video"
+	case "audio":
+		return att.GetMediaType() == gvproto.Attachment_AUDIO || prefix == "audio"
+	}
+	return true
+}
+
+// findGVMediaReactionTarget finds the message a reaction to media most likely means. Google names no message, so
+// the nearest earlier message with an attachment of the named kind (image, video, audio) wins. If none has that
+// kind, the nearest earlier attachment of any kind is used.
+func findGVMediaReactionTarget(messages []*gvproto.Message, reaction *gvproto.Message, kind string) *gvproto.Message {
+	var best, bestAny *gvproto.Message
+	for _, candidate := range messages {
+		attachments := candidate.GetMMS().GetAttachments()
+		if candidate.ID == reaction.ID || candidate.Timestamp > reaction.Timestamp || len(attachments) == 0 {
+			continue
+		}
+		if bestAny == nil || candidate.Timestamp > bestAny.Timestamp {
+			bestAny = candidate
+		}
+		matches := slices.ContainsFunc(attachments, func(att *gvproto.Attachment) bool { return gvAttachmentMatchesKind(att, kind) })
+		if matches && (best == nil || candidate.Timestamp > best.Timestamp) {
+			best = candidate
+		}
+	}
+	if best == nil {
+		return bestAny
+	}
+	return best
+}
+
 // queueIncomingReaction turns a reaction text into a Matrix reaction. It returns false if the message isn't one,
 // or if what it reacts to isn't in the thread or isn't bridged, so that it is bridged as a text instead.
 func (gc *GVClient) queueIncomingReaction(ctx context.Context, portalKey networkid.PortalKey, thread *gvproto.Thread, msg *gvproto.Message) (handled bool, err error) {
@@ -156,7 +227,12 @@ func (gc *GVClient) queueIncomingReaction(ctx context.Context, portalKey network
 	if !ok {
 		return false, nil
 	}
-	target := findGVReactionTarget(thread.Messages, msg, parsed.Target)
+	var target *gvproto.Message
+	if parsed.Media {
+		target = findGVMediaReactionTarget(thread.Messages, msg, parsed.MediaKind)
+	} else {
+		target = findGVReactionTarget(thread.Messages, msg, parsed.Target)
+	}
 	if target == nil || !gc.isMessageBridged(ctx, target) {
 		return false, nil
 	}
