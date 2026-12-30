@@ -1,6 +1,10 @@
 package connector
 
-import "testing"
+import (
+	"testing"
+
+	"go.mau.fi/mautrix-gvoice/pkg/libgv/gvproto"
+)
 
 func TestNormalizeGVReactionText(t *testing.T) {
 	tests := []struct {
@@ -64,5 +68,39 @@ func TestParseGVReaction(t *testing.T) {
 	}
 	if !matchesGVQuote("Hello th…", "Hello there, friend") || matchesGVQuote("Bye", "Hello") {
 		t.Error("matchesGVQuote wrong")
+	}
+}
+
+func TestFindGVMediaReactionTarget(t *testing.T) {
+	photo := func(id string, ts int64) *gvproto.Message {
+		return &gvproto.Message{ID: id, Timestamp: ts, MMS: &gvproto.MMSMessage{Attachments: []*gvproto.Attachment{{MediaType: gvproto.Attachment_PHOTO, MimeType: "image/jpeg"}}}}
+	}
+	video := func(id string, ts int64) *gvproto.Message {
+		return &gvproto.Message{ID: id, Timestamp: ts, MMS: &gvproto.MMSMessage{Attachments: []*gvproto.Attachment{{MediaType: gvproto.Attachment_VIDEO, MimeType: "video/mp4"}}}}
+	}
+	text := &gvproto.Message{ID: "t", Timestamp: 40, Text: "hi"}
+	react := &gvproto.Message{ID: "r", Timestamp: 50, Text: "Loved an image"}
+	later := photo("later", 60)
+	msgs := []*gvproto.Message{photo("p1", 10), photo("p2", 30), video("v1", 35), text, later, react}
+	if got := findGVMediaReactionTarget(msgs, react, "image"); got == nil || got.ID != "p2" {
+		t.Errorf("image reaction should hit the nearest earlier photo p2, got %v", got.GetID())
+	}
+	if got := findGVMediaReactionTarget(msgs, react, "video"); got == nil || got.ID != "v1" {
+		t.Errorf("video reaction should hit v1, got %v", got.GetID())
+	}
+	if got := findGVMediaReactionTarget(msgs, react, ""); got == nil || got.ID != "v1" {
+		t.Errorf("unspecified media should hit the nearest attachment v1, got %v", got.GetID())
+	}
+	if got := findGVMediaReactionTarget(msgs, react, "audio"); got == nil || got.ID != "v1" {
+		t.Errorf("no audio: fall back to nearest attachment v1, got %v", got.GetID())
+	}
+	if got := findGVMediaReactionTarget([]*gvproto.Message{text, react}, react, "image"); got != nil {
+		t.Error("no attachment should give no target")
+	}
+	for in, kind := range map[string]string{"Loved an image": "image", "Liked a video": "video", "Loved a file": "", "Removed a like from a photo": "image"} {
+		got, ok := parseGVReaction(in)
+		if !ok || got.MediaKind != kind {
+			t.Errorf("%q kind = %+v, want %q", in, got, kind)
+		}
 	}
 }
